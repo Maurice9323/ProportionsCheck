@@ -1,7 +1,7 @@
 // Service worker for proportion only.
 // Bump the number in VERSION to make phones drop the old cache right away.
 const PREFIX = 'proportion-';
-const VERSION = PREFIX + 'v9';
+const VERSION = PREFIX + 'v10';
 
 const ASSETS = [
   './',
