@@ -1,7 +1,7 @@
 // Service worker for proportion only.
 // Bump the number in VERSION to make phones drop the old cache right away.
 const PREFIX = 'proportion-';
-const VERSION = PREFIX + 'v6';
+const VERSION = PREFIX + 'v9';
 
 const ASSETS = [
   './',
@@ -16,6 +16,9 @@ const ASSETS = [
 // The theme fonts come from Google. They are saved the first time the app
 // opens online, so the app keeps its look offline.
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
+// The on-device AI (MediaPipe) comes from these two hosts. Saved the first time
+// it runs online, so it keeps working offline after that.
+const AI_HOSTS = ['cdn.jsdelivr.net', 'storage.googleapis.com'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -40,7 +43,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
 
   // Fonts: use the saved copy if there is one; otherwise fetch it and save it.
-  if (FONT_HOSTS.includes(url.hostname)) {
+  if (FONT_HOSTS.includes(url.hostname) || (AI_HOSTS.includes(url.hostname) && /mediapipe/.test(url.pathname))) {
     event.respondWith(
       caches.open(VERSION).then((cache) =>
         cache.match(req).then((cached) => cached || fetch(req).then((res) => {
