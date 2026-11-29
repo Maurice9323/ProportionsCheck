@@ -125,7 +125,7 @@
 <body>
 <header>
   <h1>Proportion Check</h1>
-  <p>Works offline. Your pictures stay on this device. The only time one leaves is when you tap AI assist with your RunPod key set.</p>
+  <p>Works offline. Your pictures stay on this device. The only time one leaves is when you tap AI assist with your relay set up.</p>
 </header>
 
 <div class="controls">
@@ -225,11 +225,11 @@
     <details id="aiBox">
       <summary>AI assist settings</summary>
       <p class="hint">AI assist places points for you to check. It only runs when you tap the button.</p>
-      <label>RunPod endpoint ID<input type="text" id="aiEndpoint" autocomplete="off" spellcheck="false" placeholder="abc123xyz"></label>
-      <label>RunPod API key<input type="password" id="aiKey" autocomplete="off" placeholder="saved on this device only"></label>
-      <label><input type="checkbox" id="aiLocal" checked> Use on-device AI when there’s no key or no signal (basic points only)</label>
-      <div class="row"><button class="btn small" id="aiSave">Save</button> <button class="btn small" id="aiForget">Forget key</button> <span class="hint" id="aiSaved"></span></div>
-      <p class="hint">With a key, tapping AI assist sends this picture to your own RunPod endpoint. RunPod keeps the result for about 30 minutes. Without a key, the on-device AI runs here and nothing leaves this device. The first on-device run downloads about 20 MB once.</p>
+      <label>Relay address<input type="url" id="aiEndpoint" autocomplete="off" spellcheck="false" placeholder="https://proportion-relay.yourname.workers.dev"></label>
+      <label>Access code<input type="password" id="aiKey" autocomplete="off" placeholder="the code you set in the relay"></label>
+      <label><input type="checkbox" id="aiLocal" checked> Use on-device AI when there’s no relay set up or no signal (basic points only)</label>
+      <div class="row"><button class="btn small" id="aiSave">Save</button> <button class="btn small" id="aiForget">Forget code</button> <span class="hint" id="aiSaved"></span></div>
+      <p class="hint">With the relay set up, tapping AI assist sends this picture through your relay to your own RunPod endpoint. Your RunPod key stays in the relay and is never saved here. RunPod keeps the result (points only) for about 30 minutes. Without the relay, the on-device AI runs here and nothing leaves this device. The first on-device run downloads about 20 MB once.</p>
     </details>
 
     <details id="kTargets">
@@ -2799,7 +2799,7 @@ if (typeof document !== 'undefined') (function () {
     c.endpoint = $('aiEndpoint').value.trim(); if (k && !/^•+$/.test(k)) c.key = k; c.local = $('aiLocal').checked;
     store(AI_STORE, c); $('aiKey').value = c.key ? '••••••••' : ''; $('aiSaved').textContent = 'Saved on this device.';
   });
-  $('aiForget').addEventListener('click', function () { var c = aiCfg(); c.key = ''; store(AI_STORE, c); $('aiKey').value = ''; $('aiSaved').textContent = 'Key removed.'; });
+  $('aiForget').addEventListener('click', function () { var c = aiCfg(); c.key = ''; store(AI_STORE, c); $('aiKey').value = ''; $('aiSaved').textContent = 'Access code removed.'; });
   $('aiLocal').addEventListener('change', function () { var c = aiCfg(); c.local = this.checked; store(AI_STORE, c); });
 
   // Shrink the picture so the long side is at most `max` pixels.
@@ -2813,17 +2813,33 @@ if (typeof document !== 'undefined') (function () {
 
   function runPodAI(cfg, name) {
     var w = V[name], cnv = shrink(w.img, 2048), b64 = cnv.toDataURL('image/jpeg', 0.92).split(',')[1];
-    var base = 'https://api.runpod.ai/v2/' + encodeURIComponent(cfg.endpoint), hdr = { 'Authorization': 'Bearer ' + cfg.key, 'Content-Type': 'application/json' };
+    // Relay mode (the normal setup): the address is your Cloudflare relay and the code is your access code.
+    // The RunPod key lives only in the relay. A bare endpoint ID still calls RunPod directly.
+    var relay = /^https:\/\//i.test(cfg.endpoint), who = relay ? 'the relay' : 'RunPod';
+    var base = relay ? cfg.endpoint.replace(/\/+$/, '') : 'https://api.runpod.ai/v2/' + encodeURIComponent(cfg.endpoint);
+    var hdr = relay ? { 'X-Access-Code': cfg.key, 'Content-Type': 'application/json' } : { 'Authorization': 'Bearer ' + cfg.key, 'Content-Type': 'application/json' };
+    function why(res) {
+      return res.json().catch(function () { return {}; }).then(function (b) {
+        if (relay && res.status === 401) return 'The relay turned down the access code. Check it in AI assist settings.';
+        if (relay && res.status === 403) return 'The relay only answers Proportion Check at its usual web address.';
+        if (!relay && (res.status === 401 || res.status === 403)) return 'RunPod turned down the key. Check it in AI assist settings.';
+        if (b && b.error) return b.error;
+        return who.charAt(0).toUpperCase() + who.slice(1) + ' answered ' + res.status + '. Check the ' + (relay ? 'relay address.' : 'endpoint ID.');
+      });
+    }
     var body = JSON.stringify({ input: { image: b64, view: name, want: Object.keys(wantedKeys(name)), width: cnv.width, height: cnv.height } });
     return fetch(base + '/run', { method: 'POST', headers: hdr, body: body }).then(function (res) {
-      if (res.status === 401 || res.status === 403) throw new Error('RunPod turned down the key. Check it in AI assist settings.');
-      if (!res.ok) throw new Error('RunPod answered ' + res.status + '. Check the endpoint ID.');
+      if (!res.ok) return why(res).then(function (m) { throw new Error(m); });
       return res.json();
     }).then(function (job) {
+      if (!job || !job.id) throw new Error('The AI job didn’t start. Try again.');
       var t0 = Date.now();
       return new Promise(function (resolve, reject) {
         (function poll() {
-          fetch(base + '/status/' + job.id, { headers: hdr }).then(function (r) { return r.json(); }).then(function (st) {
+          fetch(base + '/status/' + encodeURIComponent(job.id), { headers: hdr }).then(function (r) {
+            if (!r.ok) return why(r).then(function (m) { throw new Error(m); });
+            return r.json();
+          }).then(function (st) {
             if (st.status === 'COMPLETED') return resolve(st.output || {});
             if (/FAILED|CANCELLED|TIMED_OUT/.test(st.status)) return reject(new Error('The AI job ' + st.status.toLowerCase().replace('_', ' ') + (st.error ? ': ' + st.error : '.')));
             var secs = Math.round((Date.now() - t0) / 1000);
@@ -2835,7 +2851,8 @@ if (typeof document !== 'undefined') (function () {
         })();
       });
     }).then(function (outp) {
-      var pts = {}, src = outp.points || {};
+      if (outp && outp.error) throw new Error('The AI job failed: ' + outp.error);
+      var pts = {}, src = (outp && outp.points) || {};
       Object.keys(src).forEach(function (k) {
         var q = src[k], x = Array.isArray(q) ? q[0] : q.x, y = Array.isArray(q) ? q[1] : q.y, cf = Array.isArray(q) ? q[2] : q.conf;
         if (!(isFinite(x) && isFinite(y))) return;
@@ -2843,7 +2860,7 @@ if (typeof document !== 'undefined') (function () {
       });
       return pts;
     }, function (e) {
-      if (e instanceof TypeError) throw new Error('Couldn’t reach RunPod: no signal, or the browser blocked the call.');
+      if (e instanceof TypeError) throw new Error('Couldn’t reach ' + who + ': no signal, or the ' + (relay ? 'relay address is wrong.' : 'browser blocked the call.'));
       throw e;
     });
   }
@@ -2880,7 +2897,7 @@ if (typeof document !== 'undefined') (function () {
   $('aiBtn').addEventListener('click', function () {
     var name = cur, w = V[name]; if (!w.img || aiBusy) return;
     var cfg = aiCfg(), online = navigator.onLine !== false, useCloud = cfg.endpoint && cfg.key && online;
-    if (!useCloud && !cfg.local) { alert('Add your RunPod endpoint ID and key under AI assist settings, or turn on the on-device AI.'); $('aiBox').open = true; return; }
+    if (!useCloud && !cfg.local) { alert('Add your relay address and access code under AI assist settings, or turn on the on-device AI.'); $('aiBox').open = true; return; }
     aiBusy = useCloud ? 'AI assist: sending this picture to your RunPod endpoint…' : 'AI assist: running on this device…'; draw();
     var job = useCloud ? runPodAI(cfg, name).catch(function (e) {
       if (!cfg.local) throw e;
